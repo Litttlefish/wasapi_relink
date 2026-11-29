@@ -1400,7 +1400,7 @@ unsafe extern "system" fn spawn(r#fn: *mut ()) -> i32 {
             } else {
                 core::ptr::null_mut()
             },
-            if r#fn == spawn as _ { 0x22 } else { 0 }, // // 2 = THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH | 0x20 = THREAD_CREATE_FLAGS_SKIP_LOADER_INIT
+            if r#fn == spawn as _ { 0x2 } else { 0 }, // 2 = THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH
             0,
             0,
             0,
