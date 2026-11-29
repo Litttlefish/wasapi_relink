@@ -1386,6 +1386,30 @@ extern "system" fn setup(_: *mut c_void) -> u32 {
     }
 }
 
+unsafe extern "system" fn spawn(r#fn: *mut ()) -> i32 {
+    let mut handle = Owned::<HANDLE>::default();
+    unsafe {
+        _ = NtCreateThreadEx(
+            &mut *handle,
+            THREAD_ALL_ACCESS,
+            core::ptr::null_mut(),
+            GetCurrentProcess(),
+            r#fn,
+            if r#fn == spawn as _ {
+                setup as _
+            } else {
+                core::ptr::null_mut()
+            },
+            if r#fn == spawn as _ { 0x22 } else { 0 }, // // 2 = THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH | 0x20 = THREAD_CREATE_FLAGS_SKIP_LOADER_INIT
+            0,
+            0,
+            0,
+            core::ptr::null_mut(),
+        );
+    }
+    0
+}
+
 #[unsafe(export_name = "proxy")]
 extern "C" fn proxy_dummy() {}
 
@@ -1393,20 +1417,7 @@ extern "C" fn proxy_dummy() {}
 unsafe extern "system" fn DllMain(_: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL {
     match reason {
         1 => unsafe {
-            let mut handle = Owned::<HANDLE>::default();
-            _ = NtCreateThreadEx(
-                &mut *handle,
-                THREAD_ALL_ACCESS,
-                core::ptr::null_mut(),
-                GetCurrentProcess(),
-                setup as _,
-                core::ptr::null_mut(),
-                2, // THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH
-                0,
-                0,
-                0,
-                core::ptr::null_mut(),
-            );
+            spawn(spawn as _);
             let mut discard = HMODULE::default();
             GetModuleHandleExW(1 | 4, PCWSTR::from_raw(proxy_dummy as _), &mut discard).ok();
             DisableThreadLibraryCalls(discard).is_ok().into()

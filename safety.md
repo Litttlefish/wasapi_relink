@@ -8,7 +8,9 @@
 
 DllMain中不应该做的事(个人总结版): 开启/安排任何常规线程, `LoadLibrary*` 函数加载或用 `GetModuleHandleEx` 中会修改引用计数的参数获取除自身之外的HANDLE
 
-不能开常规线程是因为这个线程会在DllMain里再触发一轮 THREAD_ATTACH 的DllMain，二者要是有关联就会互相锁死，没有关联也可能有竟态，不过破局方法就是用ntdll的`NtCreateThreadEx`开一个会跳过 THREAD_ATTACH 的线程就行，这个线程会被阻塞到DllMain完成后才开始执行，同时解除了竟态和重入互锁
+不能开常规线程是因为这个线程会在DllMain里再触发一轮 THREAD_ATTACH 的DllMain，二者要是有关联就会互相锁死，没有关联也可能有竟态，不过破局方法就是用ntdll的`NtCreateThreadEx`开一个会跳过 THREAD_ATTACH 的线程就行（或者更进一步，加载锁也跳过去），这个线程会被阻塞到DllMain完成后才开始执行，同时解除了竟态和重入互锁
+
+但neohook可能需要TLS栏位，而跳过 THREAD_ATTACH 后TLS槽位并不会分配，但这也好说，只需要在这个安全线程里再创建一个标准线程，在标准线程里进行hook就行了（
 
 而初始化线程里除了自己引入的`MMDevApi.dll`外什么都没有，完全没有引用计数问题（
 
