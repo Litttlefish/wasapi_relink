@@ -4,7 +4,7 @@ version = "0.19.0"
 edition = "2024"
 
 [dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Media_Audio",
     # "Win32_System_Com",
     "Win32_System_Threading",
@@ -18,7 +18,7 @@ windows = { version = "0.62", features = [
 # windows-sys = "0.61.2"
 log = "0.4.*"
 # retour = "0.4.0-alpha.4"
-windows-core = "0.62"
+windows-core = "0.101"
 # windows-link = "0.100"
 # windows-implement = "0.100"
 flexi_logger = { version = "0.32", features = ["async"] }

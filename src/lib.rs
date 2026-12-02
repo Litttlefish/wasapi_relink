@@ -24,6 +24,25 @@ use windows::{
 
 static LOGGER_HANDLE: OnceLock<LoggerHandle> = OnceLock::new();
 
+#[repr(transparent)]
+struct ThisIsSync<T>(T); // safety.md
+unsafe impl<T> Send for ThisIsSync<T> {}
+unsafe impl<T> Sync for ThisIsSync<T> {}
+impl<T> std::ops::Deref for ThisIsSync<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+macro_rules! sync {
+    (:$inner:ty) => {
+        ThisIsSync<$inner>
+    };
+    ($inner:expr) => {
+        ThisIsSync($inner)
+    };
+}
+
 const PROPERTY: AudioClientProperties = const {
     let mut prop: AudioClientProperties = unsafe { std::mem::zeroed() };
     prop.cbSize = size_of::<AudioClientProperties>() as u32;
@@ -390,7 +409,7 @@ unsafe extern "system" fn hooked_activate(
         }
         let iid = *riid;
         info!("Device::Activate called, iid: {iid:?}");
-        let this_ref = IMMDevice::assume_init_ref(&this);
+        let this_ref = IMMDevice::from_raw_borrowed(&this).unwrap_unchecked();
         match iid {
             IAudioClient::IID | IAudioClient2::IID | IAudioClient3::IID => {
                 let spawn_client = || -> WinResult<IAudioClient3> {
@@ -402,7 +421,7 @@ unsafe extern "system" fn hooked_activate(
                         pactivationparams,
                         &raw mut result,
                     )
-                    .and_then(|| IAudioClient3::from_abi(result))
+                    .and_then(|| Ok(IAudioClient3::from_raw(result)))
                 };
                 (|| -> WinResult<IAudioClient3> {
                     let inner = spawn_client()?;
@@ -425,7 +444,7 @@ unsafe extern "system" fn hooked_activate(
                     info_tagged!(tag, "Client created");
                     let info = RedirectClientInfo::new(config, tag.into());
                     Ok(match config.mode {
-                        ClientMode::Normal => RedirectAudioClient { inner, info }.into(),
+                        ClientMode::Normal => RedirectAudioClient::new(inner, info).into(),
                         ClientMode::Compat if dataflow == DeviceDataFlow::Playback => {
                             RedirectCompatAudioClient::new(inner, spawn_client()?, info).into()
                         }
@@ -536,13 +555,21 @@ impl RedirectClientInfo {
         Ok(self.parameters.get_or_init(|| i))
     }
 }
+unsafe impl Sync for RedirectClientInfo {}
 
 #[implement(IAudioClient3)]
 struct RedirectAudioClient {
-    inner: IAudioClient3,
+    inner: sync!(:IAudioClient3),
     info: RedirectClientInfo,
 }
-
+impl RedirectAudioClient {
+    fn new(inner: IAudioClient3, info: RedirectClientInfo) -> Self {
+        Self {
+            inner: sync!(inner),
+            info,
+        }
+    }
+}
 impl IAudioClient_Impl for RedirectAudioClient_Impl {
     impl_boilerplate!(IAudioClient);
     fn Initialize(
@@ -662,21 +689,21 @@ drop_boilerplate!(RedirectAudioClient);
 
 #[implement(IAudioClient3)]
 struct RedirectCompatAudioClient {
-    inner: IAudioClient3,
-    hooker: IAudioClient3,
+    inner: sync!(:IAudioClient3),
+    hooker: sync!(:IAudioClient3),
     info: RedirectClientInfo,
-    outer: OnceCell<IAudioRenderClient>,
-    align: Cell<u16>,
+    outer: sync!(:OnceCell<IAudioRenderClient>),
+    align: sync!(:Cell<u16>),
 }
 
 impl RedirectCompatAudioClient {
     fn new(inner: IAudioClient3, hooker: IAudioClient3, info: RedirectClientInfo) -> Self {
         Self {
-            inner,
-            hooker,
+            inner: sync!(inner),
+            hooker: sync!(hooker),
             info,
-            outer: OnceCell::new(),
-            align: 0.into(),
+            outer: sync!(OnceCell::new()),
+            align: sync!(0.into()),
         }
     }
 }
@@ -805,11 +832,13 @@ impl IAudioClient_Impl for RedirectCompatAudioClient_Impl {
                     let inner_buffer_len = unsafe { self.inner.GetBufferSize()? };
                     let align = AudioAlign::new(self.align.get());
                     let service = IAudioRenderClient::from(RedirectCompatAudioRenderClient {
-                        inner: unsafe { self.inner.GetService::<IAudioRenderClient>()? },
-                        trick_buffer: vec![0; align.frames_to_bytes(inner_buffer_len as usize)]
-                            .into_boxed_slice()
-                            .into(),
-                        trick: true.into(),
+                        inner: sync!(unsafe { self.inner.GetService::<IAudioRenderClient>()? }),
+                        trick_buffer: sync!(
+                            vec![0; align.frames_to_bytes(inner_buffer_len as usize)]
+                                .into_boxed_slice()
+                                .into()
+                        ),
+                        trick: sync!(true.into()),
                         align,
                         buffer_len: (inner_buffer_len, hooker_buffer_len),
                         tag: format!("{}-client", self.info.tag).into(),
@@ -867,9 +896,9 @@ drop_boilerplate!(RedirectCompatAudioClient);
 
 #[implement(IAudioRenderClient)]
 struct RedirectCompatAudioRenderClient {
-    inner: IAudioRenderClient,
-    trick_buffer: UnsafeCell<Box<[u8]>>,
-    trick: Cell<bool>,
+    inner: sync!(:IAudioRenderClient),
+    trick_buffer: sync!(:UnsafeCell<Box<[u8]>>),
+    trick: sync!(:Cell<bool>),
     align: AudioAlign,
     buffer_len: (u32, u32),
     tag: Box<str>,
@@ -929,23 +958,23 @@ impl IAudioRenderClient_Impl for RedirectCompatAudioRenderClient_Impl {
 
 #[implement(IAudioClient3)]
 struct RedirectRingbufAudioClient {
-    inner: IAudioClient3,
+    inner: sync!(:IAudioClient3),
     info: RedirectClientInfo,
-    buffer: Cell<u32>,
-    align: Cell<AudioAlign>,
-    outer: OnceCell<(IAudioRenderClient, IRtwqAsyncCallback)>,
-    app_handle: Cell<Option<HANDLE>>,
+    buffer: sync!(:Cell<u32>),
+    align: sync!(:Cell<AudioAlign>),
+    outer: sync!(:OnceCell<(IAudioRenderClient, IRtwqAsyncCallback)>),
+    app_handle: sync!(:Cell<Option<HANDLE>>),
 }
 
 impl RedirectRingbufAudioClient {
     fn new(inner: IAudioClient3, info: RedirectClientInfo) -> Self {
         Self {
-            inner,
+            inner: sync!(inner),
             info,
-            buffer: 0.into(),
-            align: AudioAlign::new(0).into(),
-            outer: OnceCell::new(),
-            app_handle: Cell::new(Some(HANDLE::default())),
+            buffer: sync!(0.into()),
+            align: sync!(AudioAlign::new(0).into()),
+            outer: sync!(OnceCell::new()),
+            app_handle: sync!(Cell::new(Some(HANDLE::default()))),
         }
     }
 }
@@ -1083,26 +1112,26 @@ impl IAudioClient_Impl for RedirectRingbufAudioClient_Impl {
                     let buf_size = unsafe { self.inner.GetBufferSize()? };
                     info_tagged!(@self,"Creating thread");
                     let callback = RedirectRingbufThread {
-                        buffer: consumer.into(),
-                        client: self.inner.clone(),
-                        inner: unsafe { self.inner.GetService::<IAudioRenderClient>()? },
+                        buffer: sync!(consumer.into()),
+                        client: sync!(self.inner.clone()),
+                        inner: sync!(unsafe { self.inner.GetService::<IAudioRenderClient>()? }),
                         align,
                         real_len: self
                             .info
                             .config
                             .target_buf_len(param)
                             .map_or(buf_size, |len| len.clamp(param.current_period, buf_size)),
-                        event: unsafe { Owned::new(event_handle) },
-                        app_handle: None.into(),
+                        event: sync!(unsafe { Owned::new(event_handle) }),
+                        app_handle: sync!(None.into()),
                         thread_id: ids[1],
                         tag: format!("{}-thread", self.info.tag).into(),
                         pause: 1.into(),
                     };
                     let client = IAudioRenderClient::from(RedirectRingbufAudioRenderClient {
-                        buffer: producer.into(),
-                        cache: vec![0u8; buffer].into_boxed_slice().into(),
+                        buffer: sync!(producer.into()),
+                        cache: sync!(vec![0u8; buffer].into_boxed_slice().into()),
                         align,
-                        trick: true.into(),
+                        trick: sync!(true.into()),
                         tag: format!("{}-render", self.info.tag).into(),
                     });
                     let ret = unsafe { client.query(riid, ppv) }.ok();
@@ -1163,13 +1192,13 @@ drop_boilerplate!(RedirectRingbufAudioClient);
 
 #[implement(IRtwqAsyncCallback)]
 struct RedirectRingbufThread {
-    buffer: UnsafeCell<Consumer<u8>>,
-    client: IAudioClient3,
-    inner: IAudioRenderClient,
+    buffer: sync!(:UnsafeCell<Consumer<u8>>),
+    client: sync!(:IAudioClient3),
+    inner: sync!(:IAudioRenderClient),
     align: AudioAlign,
     real_len: u32,
-    event: Owned<HANDLE>,
-    app_handle: Cell<Option<HANDLE>>,
+    event: sync!(:Owned<HANDLE>),
+    app_handle: sync!(:Cell<Option<HANDLE>>),
     thread_id: u32,
     tag: Box<str>,
     pause: AtomicU8,
@@ -1184,7 +1213,7 @@ impl IRtwqAsyncCallback_Impl for RedirectRingbufThread_Impl {
         if likely_stable::unlikely(buffer.is_abandoned()) {
             return Ok(());
         } else {
-            unsafe { RtwqPutWaitingWorkItem(*self.event, 1, pasyncresult.as_ref(), None)? }
+            unsafe { RtwqPutWaitingWorkItem(**self.event, 1, pasyncresult.as_ref(), None)? }
             match self.pause.load(Ordering::Acquire) {
                 1 => return Ok(()),
                 2 => {
@@ -1236,10 +1265,10 @@ impl Drop for RedirectRingbufThread {
 
 #[implement(IAudioRenderClient)]
 struct RedirectRingbufAudioRenderClient {
-    buffer: UnsafeCell<Producer<u8>>,
-    cache: UnsafeCell<Box<[u8]>>,
+    buffer: sync!(:UnsafeCell<Producer<u8>>),
+    cache: sync!(:UnsafeCell<Box<[u8]>>),
     align: AudioAlign,
-    trick: Cell<bool>,
+    trick: sync!(:Cell<bool>),
     tag: Box<str>,
 }
 impl IAudioRenderClient_Impl for RedirectRingbufAudioRenderClient_Impl {
@@ -1313,7 +1342,7 @@ fn get_device() -> WinResult<IMMDevice> {
     unsafe {
         let mut factory = std::ptr::null_mut();
         DllGetClassObject(&MMDeviceEnumerator, &IClassFactory::IID, &mut factory)
-            .and_then(|| IClassFactory::from_abi(factory))?
+            .and_then(|| Ok(IClassFactory::from_raw(factory)))?
             .CreateInstance::<_, IMMDeviceEnumerator>(None)?
             .EnumAudioEndpoints(EDataFlow(2), DEVICE_STATE(1))?
             .Item(0)
