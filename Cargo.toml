@@ -27,7 +27,7 @@ toml = "1.*"
 # ringbuf = "0.*"
 rtrb = "0.4.*"
 # rpmalloc = "0.2.*"
-neohook = "0.16.*"
+neohook = "0.17.*"
 likely_stable = "0.1.*"
 # mimalloc = { version = "*", features = ["v3"] }
 # uuid = { version = "1.20.0", features = ["v4"] }

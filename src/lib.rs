@@ -130,7 +130,7 @@ struct ClientConfig {
     compat_buffer_dur_hns: HashMap<u32, i64>,
     force_period: bool,
     period_offset: i32,
-    mode: ClientMode,
+    mode: Option<ClientMode>,
     raw: bool,
 }
 impl ClientConfig {
@@ -431,10 +431,14 @@ unsafe extern "system" fn hooked_activate(
                         DeviceDataFlow::Playback => ("playback", &CLIENT_ID.0),
                         DeviceDataFlow::Capture => ("capture", &CLIENT_ID.1),
                     };
+                    let mode = config.mode.as_ref().unwrap_or(match dataflow {
+                        DeviceDataFlow::Playback => &ClientMode::Normal,
+                        DeviceDataFlow::Capture => &ClientMode::Bypass,
+                    });
                     let tag = format!(
                         "{flow}-{}::{}",
                         counter.fetch_add(1, Ordering::Relaxed),
-                        match config.mode {
+                        match mode {
                             ClientMode::Normal => "normal",
                             ClientMode::Compat => "compat",
                             ClientMode::Ringbuf => "ringbuf",
@@ -443,7 +447,7 @@ unsafe extern "system" fn hooked_activate(
                     );
                     info_tagged!(tag, "Client created");
                     let info = RedirectClientInfo::new(config, tag.into());
-                    Ok(match config.mode {
+                    Ok(match mode {
                         ClientMode::Normal => RedirectAudioClient::new(inner, info).into(),
                         ClientMode::Compat if dataflow == DeviceDataFlow::Playback => {
                             RedirectCompatAudioClient::new(inner, spawn_client()?, info).into()
@@ -1402,10 +1406,9 @@ extern "system" fn setup(_: *mut c_void) -> u32 {
         let mut session = neohook::DetourTransaction::begin();
         if let Ok(device) = get_device() {
             ACTIVATE = session
-                .attach(device.vtable().Activate as _, hooked_activate as _)
+                .attach_hotpatch(device.vtable().Activate as _, hooked_activate as _)
                 .map(|p| std::mem::transmute(p))
                 .ok();
-            session.update_all_threads();
             core::mem::forget(session.commit().expect("transaction failed"));
         } else {
             error!("Failed to get default device, skipping hook");
